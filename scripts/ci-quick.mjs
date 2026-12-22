@@ -16,6 +16,7 @@ const groups = {
     'apps/desktop/src/update*.test.mjs',
   ],
   'packages/openfilm/src/': [
+    'e2e/src/vision-assets.test.mjs',
     'packages/openfilm/src/library-words.test.mjs',
     'packages/openfilm/src/webvtt.test.mjs',
   ],
@@ -32,6 +33,7 @@ const groups = {
   'plugins/film/': [
     'plugins/film/src/lib/*.test.ts',
     'plugins/film/lib/film-doc.test.mjs',
+    'plugins/film/lib/vision-track.test.mjs',
     'plugins/film/lib/clip-motion.test.mjs',
     'plugins/film/server/nle-fractional-cut.test.mjs',
     'plugins/film/server/nle-markers.test.mjs',
@@ -39,7 +41,7 @@ const groups = {
 };
 
 // Other providers use real FFmpeg fixtures in their full suites.
-const providers = ['azure', 'brave', 'cartesia', 'elevenlabs', 'fal', 'groq', 'inworld',
+const providers = ['azure', 'brave', 'cartesia', 'elevenlabs', 'fal', 'fishaudio', 'groq', 'inworld',
   'keenable', 'openai', 'pexels', 'pixabay', 'tavily', 'volcengine'];
 for (const id of providers) groups[`plugins/${id}/`] = [`plugins/${id}/*.test.mjs`];
 

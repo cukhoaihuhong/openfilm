@@ -66,6 +66,7 @@ import { fadeMsOf, type FadeMs } from '../lib/clip-fade';
 import { hasSoundToDetach, volumeKeysOf, type VolumeKeys } from '../lib/clip-volume';
 import { voiceChangeOps } from '../lib/voice-change';
 import { ChangeVoiceDialog } from './ChangeVoiceDialog';
+import { TrackDialog, type TrackSelection } from './TrackDialog';
 import { ReselectDialog } from './ReselectDialog';
 import { planReselect, reselectable, reselectBounds, reselectIds, reselectWindow } from '../lib/clip-reselect';
 import { splitHalves, splitOnFrame } from '../lib/timeline-split';
@@ -2236,6 +2237,8 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
   const [libraryTrialRound, setLibraryTrialRound] = React.useState(0);
   /* playing, the film is what is watched: the try goes */
   React.useEffect(() => { if (playing || keptOver) dismissLibraryPreview.current(); }, [playing, keptOver]);
+  /* A filter uses a single local layer page. Removing the clip leaves its page in this project. */
+  const filterPages = React.useMemo(() => new Map<string, Extract<SavedTaken, { clip: unknown }>['clip']>(), [projectId]);
   const library = React.useMemo(() => {
     const picked = () => selectedClips.flatMap((b) => (b.clipId ? [b.clipId] : []));
     const target = () => timelineCommands.current?.target() ?? null;
@@ -2418,12 +2421,17 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
     const filterLayer = async (item: LibraryItem) => {
       if (!item.filter) return;
       const name = nameOf(item.name, language);
-      let taken: SavedTaken;
-      try { taken = await project(projectId).takeSaved(`${BUILT_IN}/${item.id}`); } catch (e) { toast.show(e instanceof Error ? e.message : String(e)); return; }
-      if (!('clip' in taken)) return;
-      const before = clipIds();
       const at = snapToFrame(timeRef.current) / 1000;
-      const clip = { ...taken.clip, style: `backdrop-filter: ${item.filter}` };
+      let layer = filterPages.get(item.id);
+      if (!layer || !rawListing?.pages.some(page => page.path === layer?.src)) {
+        let taken: SavedTaken;
+        try { taken = await project(projectId).takeSaved(`${BUILT_IN}/${item.id}`); } catch (e) { toast.show(e instanceof Error ? e.message : String(e)); return; }
+        if (!('clip' in taken)) return;
+        layer = taken.clip;
+        filterPages.set(item.id, layer);
+      }
+      const before = clipIds();
+      const clip = { ...layer, style: `backdrop-filter: ${item.filter}` };
       const failed = await edit([{ op: 'insert', clip: clip as never, at, track: { insert: 0 } }], 'plugin.cut.history.stepDrop');
       if (failed) { toast.show(failed); return; }
       toast.show(t('plugin.cut.assetDrawer.added').replace('{name}', name));
@@ -2453,7 +2461,7 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
       return null;
     };
     return { actions, applyDrop, lookTargets, place, cutHere };
-  }, [language, selectedClips, editModel, projectId, addMedia, timelineTracks, edit, filmClipOf, editBlocks, editClips, playTextMotion, askTransition, t, toast, insertTemplate]);
+  }, [language, selectedClips, editModel, projectId, addMedia, timelineTracks, edit, filmClipOf, editBlocks, editClips, playTextMotion, askTransition, t, toast, insertTemplate, filterPages, rawListing]);
   const saveBlocks = React.useCallback((blocks: readonly TimelineBlock[], into: string, together = false) => {
     const kept = blocks.filter((b) => b.clipId);
     /* several as one: laid out as they are, from the first one's start to the last one's end */
@@ -2792,6 +2800,7 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
    * ── Reselect part (ReselectDialog, lib/clip-reselect; 重选时段): another part of its file played by a clip, its place and
    * length on the film kept. The film stops playing while the dialog plays the part. ──
    */
+  const [tracking, setTracking] = React.useState<TrackSelection | null>(null);
   const [reselecting, setReselecting] = React.useState<TimelineBlock | null>(null);
   const reselect = React.useCallback((block: TimelineBlock) => {
     if (tracksRef.current.some((tr) => tr.locked && tr.blocks.some((x) => x.id === block.id))) { toast.show(t('plugin.cut.timeline.trackLocked')); return; }
@@ -5956,6 +5965,17 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
                       templateSection={templateSection}
                       motionSection={motionSection}
                       clipLookOf={clipLookOf}
+                      onTrack={(block, id, apply) => {
+                        if (!block.src || /[:\\]/.test(block.src) || block.src.split('/').some(part => !part || part.startsWith('.'))) {
+                          toast.show(t('plugin.cut.media.cannotPreview')); return;
+                        }
+                        // Agent-authored films can reference a local clip outside the media bin.
+                        const file = listing?.files.find(item => item.path === block.src) ?? {
+                          path: block.src, name: block.title, dir: '', size: 0, mtimeMs: 0, kind: 'video' as const,
+                        };
+                        pause();
+                        setTracking({ block, file, id, apply, timeMs: player.current.time() * 1000 });
+                      }}
                       visionPreview={visionPreview}
                       visionStatus={async (id, retry) => {
                         if (retry) await preview.current?.visionRetry?.(id);
@@ -6191,6 +6211,8 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
         <ChangeVoiceDialog block={voiceChanging} folder={loaded.project.path} folderUrl={loaded.folder}
           onUse={(made) => putChangedVoice(voiceChanging, made)} onClose={() => setVoiceChanging(null)} />
       ) : null}
+      {tracking ? <TrackDialog key={tracking.block.clipId} selection={tracking} projectId={projectId}
+        sources={mediaSources} fps={exactRate(projectFps)} onClose={() => setTracking(null)} /> : null}
       {reselectSetup ? (
         <ReselectDialog key={reselectSetup.block.clipId} block={reselectSetup.block} window={reselectSetup.w} bounds={reselectSetup.bounds}
           file={reselectSetup.file} sources={mediaSources}
