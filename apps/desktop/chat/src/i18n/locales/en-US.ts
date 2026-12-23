@@ -85,6 +85,16 @@ export const enUS = {
     },
     stillWorking: 'Still working',
     thinking: 'Thinking',
+    stall: {
+      label: 'Timed out', details: 'Details', hideDetails: 'Hide details',
+      stopped: '{agent} unresponsive for {m} min',
+      stopping: 'Stopping this turn…',
+      manual: '{agent} process disconnected',
+      stopNow: 'Stop now',
+      stepK: 'Step', stepV: '{agent} did not respond while waiting for a reply ({step}).',
+      waitK: 'Waited', waitV: 'No visible progress for {s}s (limit {m} min).',
+      logK: 'Logs', logV: 'Log: {path}. Recorded in problems and included in diagnostic reports.',
+    },
     working: 'Working',
   },
   actDone: {
@@ -151,6 +161,7 @@ export const enUS = {
   composer: {
     contextFull: 'This conversation is getting long. A new one will work better.',
     contextFullNew: 'New conversation',
+    contextFullNever: 'Hide for this session',
     agentLoading: 'Loading…',
     agentNone: 'Agent',
     agentNoneShown: 'No agent is switched on for the chat.',

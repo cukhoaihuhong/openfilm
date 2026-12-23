@@ -364,7 +364,12 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
   React.useEffect(() => { if (film.error) showError(film.error); }, [film.error, showError]);
   /* the project's timelines: `+` on the timeline's toolbar, and their tabs once there are two (TimelineTabs). A
      compound clip's or a cover's film has its way back instead */
-  const timelinesHere = useTimelines(projectId, showError);
+  const stageControl = React.useRef<FilmStageControl | null>(null);
+  const settleTimeline = React.useCallback(async () => {
+    stageControl.current?.flushPending();
+    await film.savedRevision();
+  }, [film.savedRevision]);
+  const timelinesHere = useTimelines(projectId, showError, settleTimeline);
   /* kept in the window behind the timeline shown (a project's timelines: openfilm/studio keepPages), this editor tells
      and takes nothing of the page's (its workbench, the app's commands, its selection for the chat, its wiring) until
      it is in front again; its keys step aside under [inert] */
@@ -1056,8 +1061,6 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
   };
 
   /* ── edits: the timeline's and the inspector's, turned into the server's operations by clip id ── */
-  /* the picture's controls, set by FilmStageSelect (declared here: every edit asks it to write its arrow keys' first) */
-  const stageControl = React.useRef<FilmStageControl | null>(null);
   /**
    * Every edit goes through here: what the arrow keys moved on the picture and is not written yet is written first, so
    * it is a step of its own before this one (and is never written after an undo, over it).
@@ -2556,7 +2559,10 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
       ? [{ id: 'preset', label: t('plugin.cut.saved.preset'), icon: <Sparkles size={14} />, onSelect: () => { void savePreset(blocks, clicked); } }]
       : []);
   /* caption tracks' edits are steps of the editor's history; a file written, the picture reads it again */
-  React.useEffect(() => { if (inFront) configureCaptionTracks({ record: film.record, written: () => preview.current?.captions?.() }); }, [film.record, inFront]);
+  React.useEffect(() => {
+    if (!inFront) return;
+    return configureCaptionTracks(projectId, { commit: film.commitOutside, written: () => preview.current?.captions?.() });
+  }, [projectId, film.commitOutside, inFront]);
   /**
    * What is said in the film made a caption track (plugins/film/server/caption-tracks.mjs), on top: one undo step. False when
    * it was not (said why).
@@ -2830,7 +2836,17 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
     if (!plan) return null;
     return editOps(plan.ops, clipStep('plugin.cut.history.stepReselected', [clipId]));
   }, [editModel, editOps, t]);
+  const mtimeOf = React.useMemo(() => new Map([...(rawListing?.files ?? []), ...(rawListing?.pages ?? [])].map((f) => [f.path, f.mtime])), [rawListing]);
+  const waveEpoch = React.useRef(Date.now());
+  const waveUrl = React.useCallback((src: string, stream?: number) => {
+    const mtime = mtimeOf.get(src) ?? 0;
+    const version = nestedFilmSrc(src) ? `${mtime}.${waveEpoch.current}.${pageFilesTick}` : mtime;
+    /* another of its file's sounds than the first: that one's (film.html's #track=) */
+    const track = stream && stream > 1 ? `&track=${stream}` : '';
+    return `/api/projects/${encodeURIComponent(projectId)}/media?what=wave&path=${encodeURIComponent(src)}${track}&v=${version}`;
+  }, [projectId, mtimeOf, pageFilesTick]);
   const tools = useEditorTools({
+    waveUrl, fps: exactRate(projectFps),
     projectId, tracks: timelineTracks, heights: trackHeights, film: film.film, settings, patchSettings, player, timeRef, seek: scrubCommit, edit: editOps, record: film.record,
     editModel, selectedClipIds: selectedKeys, listing, toast, pickFile: pickReplacement, onChangeVoice: changeVoice, onReselect: reselect,
   });
@@ -3366,8 +3382,14 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
   const markedRange = React.useMemo(() => rangeSelection
     && orderedRange(Math.min(totalMs, rangeSelection.startMs), Math.min(totalMs, rangeSelection.endMs)), [rangeSelection, totalMs]);
   const markTimelineRange = React.useCallback((point: 'in' | 'out', atMs = player.current.time() * 1000) => {
-    setMarkedRange((range) => markRange(range, point, snapToFrame(atMs), totalMs) ?? range);
+    const at = snapToFrame(atMs);
+    setMarkedRange((range) => markRange(range, point, at, totalMs));
   }, [totalMs]);
+  const hadRange = React.useRef(false);
+  React.useEffect(() => {
+    if (hadRange.current && !rangeSelection) toast.show(t('plugin.cut.timeline.rangeCleared'));
+    hadRange.current = Boolean(rangeSelection);
+  }, [rangeSelection, t, toast]);
   const rangeFromClips = React.useCallback(() => {
     if (!selectedBlocks.length) return;
     setMarkedRange(orderedRange(Math.min(...selectedBlocks.map((b) => b.startMs)), Math.max(...selectedBlocks.map((b) => b.endMs))));
@@ -4172,7 +4194,6 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
 
   /* ── thumbnails: video frames from ffmpeg, page frames drawn headless (server), stills as they are ── */
   const [thumbView, setThumbView] = React.useState<{ fromMs: number; toMs: number; pxPerMs: number } | null>(null);
-  const mtimeOf = React.useMemo(() => new Map([...(rawListing?.files ?? []), ...(rawListing?.pages ?? [])].map((f) => [f.path, f.mtime])), [rawListing]);
   /* a sound made again in place is heard as it is now, not as it was decoded */
   React.useEffect(() => { player.current.setVersions((src) => mtimeOf.get(src)); }, [mtimeOf]);
   /* the preview heard at the loudness the film is delivered at (lib/delivery-loudness): as mixed (each sound as loud
@@ -4373,14 +4394,6 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
     return `/api/projects/${encodeURIComponent(projectId)}/media?what=frame&path=${encodeURIComponent(b.src!)}&ms=${ms}&w=360&v=${mtimeOf.get(b.src!) ?? 0}`;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [frameSec, timelineTracks, projectId, mtimeOf, folder, listing]);
-  const waveEpoch = React.useRef(Date.now());
-  const waveUrl = React.useCallback((src: string, stream?: number) => {
-    const mtime = mtimeOf.get(src) ?? 0;
-    const version = nestedFilmSrc(src) ? `${mtime}.${waveEpoch.current}.${pageFilesTick}` : mtime;
-    /* another of its file's sounds than the first: that one's (film.html's #track=) */
-    const track = stream && stream > 1 ? `&track=${stream}` : '';
-    return `/api/projects/${encodeURIComponent(projectId)}/media?what=wave&path=${encodeURIComponent(src)}${track}&v=${version}`;
-  }, [projectId, mtimeOf, pageFilesTick]);
   /* clips whose files are gone, and where the same name may be now. A file a clip names that the listing does not have
      is gone only once a listing read after it was first named still lacks it: one just brought in as its clip was put
      on the timeline (from Saved, the library) is not in the listing read before, and is not shown missing meanwhile */
@@ -4985,8 +4998,7 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
       case 'mark-in': case 'mark-out':
         if (!(totalMs > 0)) return;
         take();
-        /* an end that would leave no range (I at the film's end) leaves the range as it was */
-        markTimelineRange(cmd === 'mark-in' ? 'in' : 'out', now);
+        if (once) markTimelineRange(cmd === 'mark-in' ? 'in' : 'out', now);
         return;
       case 'clear-range':
         if (!markedRange) return;

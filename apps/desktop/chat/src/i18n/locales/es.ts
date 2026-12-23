@@ -85,6 +85,16 @@ export const es: Words = {
     },
     stillWorking: 'Sigue trabajando',
     thinking: 'Pensando',
+    stall: {
+      label: 'Tiempo de espera agotado', details: 'Ver detalles', hideDetails: 'Ocultar detalles',
+      stopped: '{agent} sin respuesta en {m} min',
+      stopping: 'Deteniendo el turno…',
+      manual: 'Proceso de {agent} desconectado',
+      stopNow: 'Detener ahora',
+      stepK: 'Paso', stepV: '{agent} no respondió mientras esperaba la respuesta ({step}).',
+      waitK: 'Espera', waitV: 'Sin avances visibles durante {s} s (límite {m} min).',
+      logK: 'Registros', logV: 'Registro: {path}. Anotado en problems e incluido en diagnósticos.',
+    },
     working: 'Trabajando',
   },
   actDone: {
@@ -151,6 +161,7 @@ export const es: Words = {
   composer: {
     contextFull: 'Esta conversación ya es larga. Una nueva funcionará mejor.',
     contextFullNew: 'Nueva conversación',
+    contextFullNever: 'No mostrar en esta sesión',
     agentLoading: 'Cargando…',
     agentNone: 'Agente',
     agentNoneShown: 'No hay ningún agente activado para el chat.',
