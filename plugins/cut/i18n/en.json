@@ -707,6 +707,7 @@
     },
     "sectionPicture": "Picture",
     "fill": "Fit",
+    "phoneFit": "The full picture stays centered. Black bars fill the gaps.",
     "frameMore": "More",
     "playSelectionPreview": "Play selection",
     "stopSelectionPreview": "Close playback",
@@ -1406,6 +1407,9 @@
     "previewPreparingWait": "Preparing this clip to play…",
     "previewPreparingWhy": "This browser can’t decode {file}, so Studio makes a copy it can play. Exports use the original.",
     "previewPrevious": "Showing the last available version",
+    "previewPaused": "Project opened without preview",
+    "previewPausedHint": "You can edit the timeline. Playback, timeline thumbnails and waveforms are paused to save memory.",
+    "resumePreview": "Enable preview",
     "previewStageMount": "Drawing the first frame",
     "ungraded": "Original (ungraded)"
   },

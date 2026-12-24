@@ -4,9 +4,10 @@ import React from 'react';
 import { AGENT_DEFINITIONS, isAgentId } from '../../../src/agent-definitions.mjs';
 import type { PublicProgressSnapshot, TurnAttachment } from '@openfilm/shared';
 import { BellRing, Check, ChevronRight, Copy, FolderOpen, KeyRound, Undo2 } from 'lucide-react';
-import { AgentActivityList, formatWorkDuration, StallLine, StatusLine, type AgentActivityItem } from './AgentActivityRow';
+import { AgentActivityList, ChatTurnAnchorContext, formatWorkDuration, StallLine, StatusLine, type AgentActivityItem } from './AgentActivityRow';
 import { AgentIcon, hasAgentIcon } from './AgentIcons';
 import { BrandLogo } from './BrandLogo';
+import { ChatBoundary } from './ChatBoundary';
 import { StickToBottomContext } from './useStickToBottom';
 import { answerStart, countedSteps } from '@/lib/agent-activity-runs';
 import {
@@ -33,6 +34,11 @@ import { desktopBridge, type LocalStall } from '@/lib/desktop-bridge';
 import { attachmentPlace } from '@/lib/attachment-place';
 import { displayWithAttachments, storedFolderPath, withoutAttachmentTargets } from '@/lib/attachment-pills';
 import { ATTACHMENT_CARD, ATTACHMENT_THUMB, AttachmentCardBody, PlayMark } from './AttachmentCard';
+import { readChatQuotes, type ChatQuoteItem, type ChatQuoteStoredAnchor } from '@/lib/chat-quotes';
+import { flashAnchorInViewport } from '@/lib/chat-quote-dom';
+
+/** Callback to scroll to and briefly highlight a quoted assistant passage from a sent bubble. */
+export const ChatQuoteLocateContext = React.createContext<((anchor: ChatQuoteStoredAnchor) => void) | null>(null);
 
 /** What past turns get as "no live process". One constant: a new array each time would defeat the memo. */
 const NO_TRANSCRIPT: TranscriptItem[] = [];
@@ -114,15 +120,18 @@ export const ProjectConversation = React.memo(function ProjectConversation({
     const rootRef = index === turns.length - 1 ? lastTurnRef : undefined;
     return (
       <React.Fragment key={key}>
-        <ConversationTurn
-          entry={entry}
-          live={live}
-          isLast={index === turns.length - 1}
-          liveActivity={live ? liveActivity : null}
-          stall={stallTurnId && entry.assetId === stallTurnId ? stall : null}
-          onStallRetry={stallTurnId && entry.assetId === stallTurnId ? onStallRetry : undefined}
-          {...(rootRef ? { rootRef } : {})}
-        />
+        <ChatBoundary>
+          <ConversationTurn
+            entry={entry}
+            turnNo={index + 1}
+            live={live}
+            isLast={index === turns.length - 1}
+            liveActivity={live ? liveActivity : null}
+            stall={stallTurnId && entry.assetId === stallTurnId ? stall : null}
+            onStallRetry={stallTurnId && entry.assetId === stallTurnId ? onStallRetry : undefined}
+            {...(rootRef ? { rootRef } : {})}
+          />
+        </ChatBoundary>
         {sessionBreakAt === entry.assetId ? (
           <div className="flex items-center gap-2.5 py-0.5">
             <span className="h-px flex-1 bg-[var(--border)]" />
@@ -235,6 +244,7 @@ function useLiveTranscriptStore(items: TranscriptItem[]): LiveTranscriptStore {
  */
 const ConversationTurn = React.memo(function ConversationTurn({
   entry,
+  turnNo,
   live,
   liveActivity,
   stall = null,
@@ -243,6 +253,7 @@ const ConversationTurn = React.memo(function ConversationTurn({
   isLast,
 }: {
   entry: ProjectVersion;
+  turnNo: number;
   live: boolean;
   isLast: boolean;
   liveActivity: string | null;
@@ -309,6 +320,11 @@ const ConversationTurn = React.memo(function ConversationTurn({
     () => displayWithAttachments(entry.promptDisplay, entry.attachments),
     [entry.promptDisplay, entry.attachments],
   );
+  const sentQuotes = React.useMemo(() => readChatQuotes(entry.chatQuotes), [entry.chatQuotes]);
+  const turnAnchor = React.useMemo(
+    () => ({ turnId: entry.assetId, turnLabel: t('chatQuote.turnLabel').replace('{n}', String(turnNo)) }),
+    [entry.assetId, turnNo, t],
+  );
   const attach = React.useCallback((node: HTMLDivElement | null) => {
     shell.current = node;
     rootRef?.(node);
@@ -355,6 +371,7 @@ const ConversationTurn = React.memo(function ConversationTurn({
       <div className="group/ask flex min-w-0 flex-col gap-1">
       <div className="flex justify-end">
         <div className="flex max-w-[88%] flex-col gap-1.5 rounded-[12px] border border-[var(--border)] bg-[var(--chat-message-bg)] px-3 py-2">
+          {sentQuotes ? <SentQuoteCards items={sentQuotes} /> : null}
           {/* files brought in are pills in the sentence, with their thumbnails; a message from before that shows
               them in a row of their own */}
           {entry.attachments.length > 0 && !attachedDisplay && <TurnAttachments items={entry.attachments} />}
@@ -378,8 +395,10 @@ const ConversationTurn = React.memo(function ConversationTurn({
       {/* The agent's side is a block of its own: hovering it (not the whole turn) shows the line below */}
       <div className="group/reply flex min-w-0 flex-col gap-2 empty:hidden">
       {/* What the agent did. Fully open while running; for turns you didn't watch, the process folds to one line and the answer stands out. */}
-      <TurnBody rows={rows} collapsed={collapsed} {...(entry.durationMs ? { durationMs: entry.durationMs } : {})}
-        status={running && !stall ? <StatusLine items={rows ?? NO_ROWS} fallback={liveActivity} ownAgent={entry.agent === 'byok' || entry.agent === 'openfilm'} /> : null} />
+      <ChatTurnAnchorContext.Provider value={turnAnchor}>
+        <TurnBody rows={rows} collapsed={collapsed} {...(entry.durationMs ? { durationMs: entry.durationMs } : {})}
+          status={running && !stall ? <StatusLine items={rows ?? NO_ROWS} fallback={liveActivity} ownAgent={entry.agent === 'byok' || entry.agent === 'openfilm'} /> : null} />
+      </ChatTurnAnchorContext.Provider>
       {stall ? <StallLine stall={stall} turnId={entry.assetId} onRetry={onStallRetry} /> : null}
       {/* Only for older turns you didn't watch (after a reload, scrolling back). The turn you watched has its
           process in hand, even with no rows (stopped right after sending), and never says "loading": that line
@@ -445,6 +464,74 @@ function guessHeight(items: TranscriptItem[] | null): number {
     }
   }
   return height;
+}
+
+/**
+ * Quoted assistant passages attached to a sent user message: expandable 2-line preview, optional comment,
+ * and a button to jump back and briefly highlight the original passage.
+ */
+function SentQuoteCards({ items }: { items: ChatQuoteItem[] }) {
+  const t = useT();
+  const locate = React.useContext(ChatQuoteLocateContext);
+  const thread = React.useContext(StickToBottomContext);
+  const [expanded, setExpanded] = React.useState<ReadonlySet<number>>(() => new Set());
+
+  const toggle = (index: number) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
+  };
+
+  const handleLocate = (event: React.MouseEvent, anchor: ChatQuoteStoredAnchor | undefined) => {
+    event.stopPropagation();
+    if (!anchor) return;
+    if (locate) locate(anchor);
+    else flashAnchorInViewport(thread?.viewport ?? null, anchor);
+  };
+
+  return (
+    <>
+      {items.map((item, idx) => {
+        const isExpanded = expanded.has(idx);
+        const refNum = item.ref > 0 ? item.ref : idx + 1;
+        return (
+          <div
+            key={`${item.messageId}-${refNum}-${idx}`}
+            data-testid="sent-quote-card"
+            data-sent-quote-ref={refNum}
+            data-sent-quote-message-id={item.messageId}
+            className={`sent-quote${isExpanded ? ' expanded' : ''}`}
+            title={t('chatQuote.sentQuoteTitle')}
+            onClick={() => toggle(idx)}
+          >
+            <div className="sent-quote-head">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <path d="M7 7h10v4H7z" />
+              </svg>
+              <span>{t('chatQuote.sentQuoteRef').replace('{n}', String(refNum))}</span>
+              <button
+                type="button"
+                className="loc"
+                onClick={(event) => handleLocate(event, item.anchors[0])}
+              >
+                {t('chatQuote.sentQuoteLocate')}
+              </button>
+            </div>
+            <div className="sent-quote-text">{item.quotedText}</div>
+            {item.comment ? (
+              <div className="sent-quote-comment">
+                <span className="cmt-label">{t('chatQuote.commentLabel')}</span>
+                {item.comment}
+              </div>
+            ) : null}
+          </div>
+        );
+      })}
+    </>
+  );
 }
 
 /**

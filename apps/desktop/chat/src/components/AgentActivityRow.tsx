@@ -30,6 +30,14 @@ import { WaitingContext } from '@/lib/developer';
  * fold into one row that opens on click, including while they run, like Cursor's step summary.
  */
 
+export interface ChatTurnAnchorInfo {
+  turnId: string;
+  turnLabel: string;
+}
+
+/** Provides the enclosing turn's anchor identity to assistant text blocks without breaking ROW_ELEMENTS caching. */
+export const ChatTurnAnchorContext = React.createContext<ChatTurnAnchorInfo | null>(null);
+
 export interface AgentActivityItem {
   /** thought / plan only come from an agent on the user's machine (see TranscriptItem in agent-transcript). */
   kind: 'text' | 'act' | 'notice' | 'thought' | 'plan';
@@ -50,7 +58,7 @@ export interface AgentActivityItem {
   detail?: string;
   plan?: Array<{ content: string; status: 'pending' | 'in_progress' | 'completed' }>;
   /** The question the agent asks the user (chat.ask). */
-  ask?: { question: string; options: Array<{ label: string; description?: string }>; answer?: string; status?: 'answered' | 'skipped' | 'timeout' };
+  ask?: { question: string; options: Array<{ label: string; description?: string }>; answer?: string; status?: 'answered' | 'skipped' | 'closed' | 'timeout' };
   /** The asset this step made. */
   asset?: AgentActAsset;
   turnNo?: number;
@@ -137,6 +145,7 @@ const AgentActivityRow = React.memo(function AgentActivityRow({
   items: AgentActivityItem[];
 }) {
   const t = useT();
+  const turnAnchor = React.useContext(ChatTurnAnchorContext);
   const item = items[0];
   if (!item) return null;
 
@@ -161,9 +170,17 @@ const AgentActivityRow = React.memo(function AgentActivityRow({
        need splitting by hand; block parsing also drops extra blank lines. */
     const text = item.text ?? '';
     if (!text.trim()) return null;
+    const messageId = turnAnchor ? `${turnAnchor.turnId}:${item.id ?? 'text'}` : undefined;
     return (
-      <div className="py-1.5">
-        <Markdown text={text} />
+      <div
+        className="py-1.5"
+        {...(messageId ? {
+          'data-role': 'assistant',
+          'data-message-id': messageId,
+          'data-turn-label': turnAnchor?.turnLabel ?? '',
+        } : {})}
+      >
+        <Markdown text={text} selectionAnchor={Boolean(messageId)} />
       </div>
     );
   }
@@ -446,7 +463,7 @@ function ActivityLine({ Icon, label, query, detail, since, activity, shimmer = f
   );
 }
 
-/** After a question: the answer (verbatim), or skipped / timed out, in which case the agent went on with its own judgment. */
+/** After a question: the answer (verbatim), closed (the agent still waits), or skipped / timed out. */
 function AskOutcome({ ask }: { ask: NonNullable<AgentActivityItem['ask']> }) {
   const t = useT();
   if (ask.status === 'answered' && ask.answer) {
@@ -457,10 +474,11 @@ function AskOutcome({ ask }: { ask: NonNullable<AgentActivityItem['ask']> }) {
       </div>
     );
   }
+  const key = ask.status === 'timeout' ? 'turnAsk.timedOut' : ask.status === 'closed' ? 'turnAsk.closed' : 'turnAsk.skipped';
   return (
     <div className="mt-1 flex items-center gap-1.5 text-[var(--text-faint)]">
       <CornerDownRight size={13} aria-hidden className="shrink-0" />
-      <span>{t(ask.status === 'timeout' ? 'turnAsk.timedOut' : 'turnAsk.skipped')}</span>
+      <span>{t(key)}</span>
     </div>
   );
 }

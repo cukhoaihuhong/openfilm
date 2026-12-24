@@ -705,6 +705,7 @@
     },
     "sectionPicture": "映像",
     "fill": "フィット",
+    "phoneFit": "映像全体を中央に配置し、余白を黒で埋めます。",
     "frameMore": "その他",
     "playSelectionPreview": "選択範囲を再生",
     "stopSelectionPreview": "再生を閉じる",
@@ -1405,6 +1406,9 @@
     "previewPreparingWait": "このクリップを再生できるよう準備中…",
     "previewPreparingWhy": "このブラウザは {file} をデコードできないため、Studio が再生できるコピーを作成しています。書き出しには元の素材を使います。",
     "previewPrevious": "最後に表示できたバージョンを表示中",
+    "previewPaused": "プレビューなしでプロジェクトを開きました",
+    "previewPausedHint": "タイムラインは編集できます。メモリ使用量を抑えるため、再生とタイムラインのサムネイル・波形の読み込みを停止しています。",
+    "resumePreview": "プレビューを有効にする",
     "previewStageMount": "最初のフレームを描画中",
     "ungraded": "元の映像（補正なし）"
   },
