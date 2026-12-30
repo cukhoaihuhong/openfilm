@@ -3238,7 +3238,9 @@ function pictureFiles(row) {
 }
 /**
  * Clip `c` (a page or a still) graded as its row says, or as an editor has it (`draft`: its files, urls, and the texts
- * it has of them): its filter made, and put on it. A frame drawn exactly waits for it (`c.gradePending`).
+ * it has of them): its filter made, and put on it. A frame drawn exactly waits for it (`c.gradePending`). A clip whose
+ * file is not read (an export of a part of the film: load) is graded in the loading's first turn, before there is a
+ * `__filmEditor` to ask for a redraw.
  */
 function regradePicture(c, draft = null) {
   const files = draft?.files ?? pictureFiles(c.row);
@@ -3262,7 +3264,7 @@ function regradePicture(c, draft = null) {
       redrawStill(c);
     });
     c.gradePending = made.finally(() => { if (c.pictureToken === token) c.gradePending = null; });
-    window.__filmEditor.redraw?.();
+    window.__filmEditor?.redraw?.();
     return;
   }
   c.pictureHeld = Boolean(draft);
@@ -3291,7 +3293,7 @@ function regradePicture(c, draft = null) {
     console.warn(`clip "${c.id}": its grade could not be read (${e instanceof Error ? e.message : e})`);
   });
   c.gradePending = made.finally(() => { if (c.pictureToken === token) c.gradePending = null; });
-  window.__filmEditor.redraw?.();
+  window.__filmEditor?.redraw?.();
 }
 /**
  * Still `c`'s grade as it is written baked into a cube, finer than one an editor is changing. One at a time a clip: only
@@ -4356,9 +4358,13 @@ async function drawClip(c, t, live, play, turn, coming, going, scrub = false, sa
     if (outdated(c) || (!c.pictured && !v.error && (v.seeking || v.readyState < 2))) return false;
     c.pictured = true;
   }
+  // A returning player still holds its last picture. Revealing it as the seek starts can leave that picture
+  // on the compositor long after Chromium has reported the new one. Let the current draw reveal it on decode.
+  const revealOnSeek = live && !play && appears && c.kind === 'video' && surfaceTime === undefined &&
+    (c.el.readyState >= 2 || c.glancing);
   if (live && appears && c.kind === 'page') { c.coming = turn; coming.push(c); }
   else if (live && !on && c.seen) going.push(c);
-  else show(c, on);
+  else if (!revealOnSeek) show(c, on);
   /* its animations at its own time, its fade: while it is on (off, nothing of them shows; see hold) */
   if (on) { hold(c, t, appears); lookAt(c, t); }
   /* a frame drawn exactly shows a page's or a still's grade: its filter made first */
@@ -4444,6 +4450,7 @@ async function drawClip(c, t, live, play, turn, coming, going, scrub = false, sa
         if (turn !== watched) return false;
       }
       if ((prepared !== want && !await glance(c, want, scrub)) || turn !== watched || c.lastWant !== want) return false;
+      if (revealOnSeek) show(c, true);
       dragCopies.drop(c);
       await liveEffects(c, want, false, scrub);
       if (turn !== watched || c.lastWant !== want) return false;
@@ -4647,10 +4654,11 @@ async function readCaptions(layer, draft = null) {
 }
 
 /** A cue's text as elements: its spans as the tags WebVTT names (`<c>`, `<v voice>`…), a word after a timestamp marked by it. */
-function cueContent(parent, nodes) {
+function cueContent(parent, nodes, t = null) {
   for (const n of nodes) {
     if (n.type === 'text') {
-      if (n.t == null) { parent.append(n.text); continue; }
+      /* a word said as the span it is in opens (`<00:00:02.500><c.em>word</c>`) comes with it, not once more by itself */
+      if (n.t === t || n.t == null) { parent.append(n.text); continue; }
       const span = document.createElement('span');
       span.dataset.t = String(n.t);
       span.textContent = n.text;
@@ -4662,7 +4670,7 @@ function cueContent(parent, nodes) {
     if (n.tag === 'v' && n.annotation) el.setAttribute('voice', n.annotation);
     if (n.tag === 'lang' && n.annotation) el.setAttribute('lang', n.annotation);
     if (n.t != null) el.dataset.t = String(n.t);
-    cueContent(el, n.children);
+    cueContent(el, n.children, n.t);
     parent.append(el);
   }
 }

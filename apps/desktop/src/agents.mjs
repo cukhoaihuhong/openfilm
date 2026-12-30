@@ -99,13 +99,17 @@ export const AGENTS = Object.freeze({
      the account's site itself, unless its cache names the site of the account before (2.168: after a switch from one
      site to the other every message was refused as signed out), so it runs without that cache. Given a site it asks no
      other, so none is written in, except for a key, which does not tell its site: the China one. What the person's
-     shell says goes first. */
+     shell says goes first.
+     The cache is off for everyone: a session lists the models kept there and never says when the site answers with
+     newer ones, and the menu's quiet session closes before they are kept, so models weeks old stayed in the menu. */
   codebuddy: { label: AGENT_DEFINITIONS.codebuddy.name, args: ['--acp'], login: [],
     /* no sign-out command: its account is switched in a session of its own, with /logout then its sign-in */
     switchIn: '/logout',
-    defaults: (shell) => (shell.CODEBUDDY_INTERNET_ENVIRONMENT ? {}
-      : shell.CODEBUDDY_API_KEY || shell.CODEBUDDY_AUTH_TOKEN ? { CODEBUDDY_INTERNET_ENVIRONMENT: 'internal' }
-        : { CODEBUDDY_DISABLE_PRODUCT_CACHE: '1' }) },
+    defaults: (shell) => ({
+      ...(shell.CODEBUDDY_DISABLE_PRODUCT_CACHE ? {} : { CODEBUDDY_DISABLE_PRODUCT_CACHE: '1' }),
+      ...(!shell.CODEBUDDY_INTERNET_ENVIRONMENT && (shell.CODEBUDDY_API_KEY || shell.CODEBUDDY_AUTH_TOKEN)
+        ? { CODEBUDDY_INTERNET_ENVIRONMENT: 'internal' } : {}),
+    }) },
   qwen: { label: AGENT_DEFINITIONS.qwen.name, args: ['--acp'], login: [] },
   kimi: { label: AGENT_DEFINITIONS.kimi.name, args: ['acp'], login: ['login'] },
   minimax: { label: AGENT_DEFINITIONS.minimax.name, args: ['acp'], login: ['login'], logout: ['logout'] },
@@ -1181,9 +1185,10 @@ function adapterLaunch(id, cliPath) {
 
 /** A choice's schema value (`const`) by its option object, so formContent answers with `const` even when its label is `title`. */
 const choiceValues = new WeakMap();
+const isStringChoice = (choice) => typeof choice?.const === 'string';
 
 /** A form, as questions; null when it is not one this chat can show. */
-export function formQuestions(params) {
+export function formQuestions(params, agent) {
   if (params?.mode !== undefined && params.mode !== 'form') return null;
   const properties = params?.requestedSchema?.properties;
   if (!properties || typeof properties !== 'object') return null;
@@ -1196,6 +1201,19 @@ export function formQuestions(params) {
     /* MiniMax Code pairs a choice with a text field by name, without _meta. */
     const other = `${id}__other`;
     if ((prop?.oneOf || prop?.anyOf || prop?.enum || prop?.items?.anyOf || prop?.items?.oneOf) && properties[other]?.type === 'string') customOf.set(id, other);
+    /* Antigravity marks its optional text field with the choice's title. The suffix alone can be another question. */
+    if (agent === 'antigravity' && !customOf.has(id) && prop?.type === 'string' && prop.title &&
+        Array.isArray(prop.oneOf) && prop.oneOf.some(isStringChoice)) {
+      const freeId = `${id}_other`;
+      const free = properties[freeId];
+      // The card returns one answer only. Never hide a field needed alongside it.
+      const required = params.requestedSchema.required ?? [];
+      if (!Array.isArray(required) || required.includes(id) || required.includes(freeId)) continue;
+      if (free?.type === 'string' && free.title === 'Other' && free.description === `Optional free-form answer to: ${prop.title}` &&
+          !free._meta && !free.oneOf && !free.anyOf && !free.enum) {
+        customOf.set(id, freeId);
+      }
+    }
   }
   const custom = new Set(customOf.values());
   const fields = entries.filter(([id]) => !custom.has(id));
@@ -1205,7 +1223,7 @@ export function formQuestions(params) {
     const multi = prop?.type === 'array';
     const choices = multi ? (prop.items?.anyOf ?? prop.items?.oneOf) : (prop?.oneOf ?? prop?.anyOf);
     const options = Array.isArray(choices)
-      ? choices.filter((c) => typeof c?.const === 'string').map((c) => {
+      ? choices.filter(isStringChoice).map((c) => {
           /* title is the choice's text when the schema gives one (MiniMax puts option ids in const); const otherwise */
           const option = { label: typeof c.title === 'string' && c.title.trim() ? c.title : c.const, ...(c.description ? { description: String(c.description) } : {}) };
           choiceValues.set(option, c.const);
@@ -1219,7 +1237,8 @@ export function formQuestions(params) {
     const codex = Boolean(prop?._meta?.codex);
     const title = typeof prop?.title === 'string' && prop.title ? prop.title : null;
     const description = typeof prop?.description === 'string' && prop.description ? prop.description : null;
-    const question = codex
+    /* Antigravity's message just announces the number of questions. Keep the title even for a single choice card. */
+    const question = codex || (agent === 'antigravity' && customOf.get(id) === `${id}_other`)
       ? title ?? description ?? params.message ?? id
       : description ?? (fields.length === 1 && params.message ? params.message : title ?? params.message ?? id);
     const header = codex ? description : title;
@@ -1667,6 +1686,7 @@ export class AgentSession {
     if (harness) own.OPENFILM_PI = JSON.stringify({
       agentDir: harness.home, models: harness.models, model: harness.model, systemPrompt: guidance,
       answerOnly: this.opts.answerOnly === true,
+      sandbox: { binDir: this.opts.binDir, fallbackDir: this.opts.fallbackDir, mine: this.opts.skills?.mine },
     });
     /* the connectors in its environment, as its conversation is told them (prompt): fixed for the session, as its
        environment is; one signed in or out starts the session again (local-agents-ipc.mjs refreshSkills) */
@@ -1732,7 +1752,7 @@ export class AgentSession {
         this.clearModelWait();
         this.asking = (this.asking ?? 0) + 1;
         try {
-          const questions = formQuestions(ctx.params);
+          const questions = formQuestions(ctx.params, this.opts.agent);
           if (this.opts.answerOnly || !questions || !this.opts.onQuestion) return { action: 'decline' };
           const answers = await this.opts.onQuestion({ message: ctx.params.message ?? '', toolCallId: ctx.params.toolCallId ?? null, questions });
           return answers ? { action: 'accept', content: formContent(questions, answers) } : { action: 'decline' };
@@ -1841,7 +1861,7 @@ export class AgentSession {
       /* the command line the agent's process was started with: its own program, or the app's Node running its adapter (or Pi) */
       command: native ? [native.cmd, ...native.args] : [node.command, ...asNode(/** @type {string} */ (script))],
       adapter: this.spec.adapter ?? null,
-      env: Object.fromEntries(Object.entries(extra).map(([k, v]) => [k, /KEY|TOKEN|SECRET|PASSWORD/i.test(k) || k === BROWSER_DOOR_ENV || k === CONNECTORS_ENV ? '(hidden)' : k === 'OPENFILM_PI' ? JSON.parse(v) : v])),
+      env: Object.fromEntries(Object.entries(extra).map(([k, v]) => [k, /KEY|TOKEN|SECRET|PASSWORD/i.test(k) || k === BROWSER_DOOR_ENV || k === CONNECTORS_ENV || k === 'OPENFILM_STUDIO_SESSION' ? '(hidden)' : k === 'OPENFILM_PI' ? JSON.parse(v) : v])),
       ...(env.CODEX_CONFIG ? { codexConfig: JSON.parse(env.CODEX_CONFIG) } : {}),
       path: { first: this.opts.binDir ?? null, last: this.opts.fallbackDir ?? null },
       fromShell: this.spec.fromShell ? Object.keys(shell).sort() : 'all',

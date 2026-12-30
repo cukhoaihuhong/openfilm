@@ -522,9 +522,10 @@ test("a turn an agent gave up on is said in the agent's own words, not left as a
 
 test("CodeBuddy finds its account's site itself; a key, which does not tell its site, is the China one's; the person's shell goes first", () => {
   assert.deepEqual(agentDefaults('codebuddy', { PATH: '/bin' }), { CODEBUDDY_DISABLE_PRODUCT_CACHE: '1' });
-  assert.deepEqual(agentDefaults('codebuddy', { CODEBUDDY_API_KEY: 'k' }), { CODEBUDDY_INTERNET_ENVIRONMENT: 'internal' });
-  assert.deepEqual(agentDefaults('codebuddy', { CODEBUDDY_API_KEY: 'k', CODEBUDDY_INTERNET_ENVIRONMENT: 'external' }), {});
-  assert.deepEqual(agentDefaults('codebuddy', { CODEBUDDY_INTERNET_ENVIRONMENT: 'ioa' }), {});
+  assert.deepEqual(agentDefaults('codebuddy', { CODEBUDDY_API_KEY: 'k' }), { CODEBUDDY_DISABLE_PRODUCT_CACHE: '1', CODEBUDDY_INTERNET_ENVIRONMENT: 'internal' });
+  assert.deepEqual(agentDefaults('codebuddy', { CODEBUDDY_API_KEY: 'k', CODEBUDDY_INTERNET_ENVIRONMENT: 'external' }), { CODEBUDDY_DISABLE_PRODUCT_CACHE: '1' });
+  assert.deepEqual(agentDefaults('codebuddy', { CODEBUDDY_INTERNET_ENVIRONMENT: 'ioa' }), { CODEBUDDY_DISABLE_PRODUCT_CACHE: '1' }, 'its kept models are old ones');
+  assert.deepEqual(agentDefaults('codebuddy', { CODEBUDDY_DISABLE_PRODUCT_CACHE: '0' }), {});
   assert.deepEqual(agentDefaults('cursor', {}), {});
 });
 
@@ -1350,6 +1351,51 @@ test('MiniMax keeps Other on the same card and returns only the chosen field', (
   assert.deepEqual(questions.map((q) => [q.id, q.customId]), [['intro', 'intro__other']]);
   assert.deepEqual(formContent(questions, { intro: { text: '先听到雨声' } }), { intro__other: '先听到雨声' });
   assert.deepEqual(formContent(questions, { intro: { label: '从全景开始' } }), { intro: 'opt1' });
+});
+
+const antigravityVoice = {
+  q1: { type: 'string', title: 'Voice?', oneOf: [{ const: '1', title: 'Narration' }, { const: '2', title: 'Silent' }] },
+  q1_other: { type: 'string', title: 'Other', description: 'Optional free-form answer to: Voice?' },
+};
+
+test('Antigravity keeps the optional answer on the choice card and returns only the selected field', () => {
+  const questions = formQuestions({
+    mode: 'form', message: 'The agent has a question.',
+    requestedSchema: { type: 'object', properties: antigravityVoice },
+  }, 'antigravity');
+  assert.deepEqual(questions.map((q) => [q.id, q.question, q.customId]), [['q1', 'Voice?', 'q1_other']]);
+  assert.deepEqual(formContent(questions, { q1: { index: 0, label: 'Narration' } }), { q1: '1' });
+  assert.deepEqual(formContent(questions, { q1: { text: 'Two speakers' } }), { q1_other: 'Two speakers' });
+});
+
+test('Antigravity pairs only its own optional answer and keeps independent questions with the same title', () => {
+  const questions = formQuestions({ requestedSchema: { properties: {
+    ...antigravityVoice, q2: antigravityVoice.q1, q2_other: { type: 'string', title: 'Other', description: 'Who will record it?' },
+  } } }, 'antigravity');
+  assert.deepEqual(questions.map((q) => [q.id, q.customId]), [['q1', 'q1_other'], ['q2', null], ['q2_other', null]]);
+  assert.deepEqual(formContent(questions, { q1: { text: 'Duet' }, q2: { index: 1, label: 'Silent' }, q2_other: { text: 'Sam' } }),
+    { q1_other: 'Duet', q2: '2', q2_other: 'Sam' });
+});
+
+test('Antigravity keeps a required choice when the person also writes a note', () => {
+  const requestedSchema = { properties: antigravityVoice, required: ['q1'] };
+  const questions = formQuestions({ requestedSchema }, 'antigravity');
+  assert.deepEqual(questions.map((q) => [q.id, q.customId]), [['q1', null], ['q1_other', null]]);
+  assert.deepEqual(formContent(questions, { q1: { index: 0, label: 'Narration' }, q1_other: { text: 'Duet' } }),
+    { q1: '1', q1_other: 'Duet' });
+});
+
+test('Antigravity requires a usable choice and a matching optional free-text field', () => {
+  const { q1, q1_other } = antigravityVoice;
+  for (const requestedSchema of [
+    { properties: antigravityVoice, required: ['q1_other'] },
+    { properties: { q1: { ...q1, oneOf: [{ title: 'No value' }] }, q1_other } },
+    { properties: { q1, q1_other: { ...q1_other, enum: ['A', 'B'] } } },
+    { properties: { q1, q1_other: { ...q1_other, description: 'Optional free-form answer to: Music?' } } },
+  ]) {
+    assert.deepEqual(formQuestions({ requestedSchema }, 'antigravity').map((q) => q.id), ['q1', 'q1_other']);
+  }
+  assert.equal(formQuestions({ requestedSchema: { properties: antigravityVoice } }, 'codex').length, 2);
 });
 
 test('question replies identify a choice by position, even with duplicate or padded titles', () => {

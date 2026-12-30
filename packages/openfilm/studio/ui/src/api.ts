@@ -63,6 +63,7 @@ export interface FollowEnd { end: 'over' | 'lost' | 'plain'; back?: 'over' | 'lo
 export interface MediaMade {
   verb: string; found: boolean; words: string; by: string; model?: string; at: number; args: Record<string, string>;
   refs?: { as: string; path: string | null; name: string }[]; versions?: string[]; credit?: string; page?: string;
+  finishDraft?: { out: string; expiresAt: number; via: string };
   again?: { verb: string; args: Record<string, string | true | string[]>; via: string; model?: string };
 }
 export class ApiError extends Error {
@@ -304,7 +305,7 @@ export const api = {
   },
   /** the person opened it here: the one `openfilm open` alone comes back to */
   opened: (id: string) => call<{ project: Project }>(`${p(id)}/opened`, { method: 'POST' }),
-  files: (id: string) => call<Listing>(`${p(id)}/files`),
+  files: (id: string, signal?: AbortSignal) => call<Listing>(`${p(id)}/files`, { signal }),
   /** another project's media, with where its files are served (the drawer's Other projects, the Library's Projects) */
   filesWithFolder: (id: string) => call<Listing & { folder: string }>(`${p(id)}/files?folder=1`),
   /** a file of another project's media copied into this one's assets: its path here */
@@ -314,9 +315,9 @@ export const api = {
   /** how the project's media was made, by path */
   mediaMade: (id: string) => call<{ made: Record<string, MediaMade> }>(`${p(id)}/files/made`).then((r) => r.made),
   reconnectMedia: (id: string, folder: string) => call<{ found: number; missing: MissingMedia[] }>(`${p(id)}/files/reconnect`, { method: 'POST', json: { folder } }),
-  /** words written by the person's own agent (studio/server/agent-write.mjs): a canvas's note, a prompt; 409 without one */
-  agentWrite: (id: string, prompt: string, inputs: string[], model?: HostWritingModel, attachments: string[] = []) =>
-    call<{ text: string }>(`${p(id)}/agent-write`, { method: 'POST', json: { prompt, inputs, model, attachments } }),
+  /** words written by the person's own agent (studio/server/agent-write.mjs): a canvas's note, a prompt; 409 without one; `light`: quick work, at its lightest thinking */
+  agentWrite: (id: string, prompt: string, inputs: string[], model?: HostWritingModel, attachments: string[] = [], light = false) =>
+    call<{ text: string }>(`${p(id)}/agent-write`, { method: 'POST', json: { prompt, inputs, model, attachments, ...(light ? { light } : {}) } }),
   /** the same, each piece of the words to `onDelta` as the agent writes it; the whole at the end. Optional frames are small base64 JPEGs. */
   agentWriteStream: async (id: string, prompt: string, inputs: string[], model: HostWritingModel | undefined, attachments: string[], onDelta: (delta: string) => void, signal?: AbortSignal, frames?: string[]): Promise<{ text: string }> => {
     const res = await fetch(`/api/${p(id)}/agent-write`, {
