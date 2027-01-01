@@ -2133,6 +2133,13 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
     const { cues, style } = await captions(root, { timelineOnly, timeline });
     return { cues: filmSubtitleShown(cues, style).filter((c) => c.durMs > 0 && c.text.trim()), style };
   };
+  /** Standalone files and movie sidecars read the same tracks.
+   * @param {string} root @param {VideoAsk | SubtitlesAsk} ask @param {string} [timeline] */
+  const fileCues = async (root, ask, timeline) => {
+    const merge = ask.sidecarTracks === 'visible';
+    const { cues } = await subtitlesOf(root, merge, timeline);
+    return merge ? mergedSidecarCues(cues) : cues;
+  };
   /** The film with its subtitles burned in, or null (burn.mjs). @param {string} root @param {Framing} ask @param {boolean} [transparent] */
   const burnedOf = (root, ask, transparent = false, /** @type {string | undefined} */ timeline = undefined) =>
     burned(root, ask, (root) => captions(root, { timeline }), transparent, timeline);
@@ -2402,7 +2409,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
     await clearReconnected(destination);
     // The sidecar reads the submitted cues. Only the picture hides its caption tracks.
     // Read every requested track before rendering so missing sources fail even on a long film.
-    const sidecarCues = ask.sidecarTracks === 'visible' ? mergedSidecarCues((await subtitlesOf(root, true, timeline)).cues) : null;
+    const cues = ask.sidecar && codec !== 'png' ? await fileCues(root, ask, timeline) : [];
     const pictureTimeline = ask.captions === false && timeline !== undefined ? captionsLeftOut(timeline) : timeline;
     const clip = ask.clip ? await clipFilm(root, ask.clip, { timeline }) : null;
     const burn = clip ? null : await burnedOf(root, ask, alpha, pictureTimeline);
@@ -2605,9 +2612,8 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
         /* the subtitles as a file beside it, timed to the part exported */
         if (ask.sidecar) {
           phase(job, 'subtitles');
-          const cues = sidecarCues ?? (await subtitlesOf(root, false, timeline)).cues;
           const selected = selectedRanges?.map(([from, to]) => /** @type {[number, number]} */ ([from * 1000, to * 1000]));
-          const visible = selected ? filmSubtitleCuesInRanges(cues, selected) : ask.range ? filmSubtitleCuesInRange(cues, ask.range[0] * 1000, ask.range[1] * 1000) : cues;
+          const visible = selected ? filmSubtitleCuesInRanges(cues, selected) : cues;
           const text = ask.sidecar === 'vtt' ? filmSubtitleVtt(visible) : ask.sidecar === 'txt' ? filmSubtitleTranscript(visible, ask.timecodes) : filmSubtitleSrt(visible);
           if (text) {
             const file = `${part.slice(0, -CODEC_EXT[codec].length)}.${ask.sidecar}`;
@@ -2887,9 +2893,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
   async function exportSubtitles(job, root, dir, signal, timeline) {
     phase(job, 'subtitles');
     const ask = /** @type {SubtitlesAsk & { range?: [number, number], ranges?: [number, number][] }} */ (job.ask);
-    const merge = ask.sidecarTracks === 'visible';
-    const { cues: raw } = await subtitlesOf(root, merge, timeline);
-    const all = merge ? mergedSidecarCues(raw) : raw;
+    const all = await fileCues(root, ask, timeline);
     const cues = ask.ranges ? filmSubtitleCuesInRanges(all, ask.ranges.map(([from, to]) => [from * 1000, to * 1000])) : ask.range ? filmSubtitleCuesInRange(all, ask.range[0] * 1000, ask.range[1] * 1000) : all;
     const format = ask.format ?? 'srt';
     const text = format === 'vtt' ? filmSubtitleVtt(cues) : format === 'txt' ? filmSubtitleTranscript(cues, ask.timecodes) : filmSubtitleSrt(cues);
@@ -3423,9 +3427,10 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
             const chain = [...(mix.chain ?? []), ...audioSteps(settings)], retuned = settings?.preservesPitch === false && (c.speed !== 1 || Boolean(row.speedCurve));
             if (f.hasAudio && heard && (chain.length || retuned) && c.to > c.from) {
               const joined = nestedSounds.find((s) => s.clip === row.id)?.joined;
-              const made = await changedSound({ file: audio, ...(stream > 1 ? { stream } : {}), from: c.from, to: c.to, speed: c.speed, ...(row.speedCurve ? { curve: row.speedCurve } : {}),
-                ...(row.reverse ? { reverse: true } : {}), ...(retuned ? { preservesPitch: false } : {}), ...(chain.length ? { chain } : {}), ...(joined ? { joined } : {}) }, join(scratch, 'sounds'), signal);
-              sounds.push({ id: row.id, src: `${row.src}#sound=${row.id}`, path: made, at: c.at, from: 0, to: (c.to - c.from) / c.speed, speed: 1, volume,
+              const bakedFrom = { from: c.from, to: c.to, speed: c.speed, ...(row.speedCurve ? { curve: row.speedCurve } : {}), ...(row.reverse ? { reverse: true } : {}) };
+              const made = await changedSound({ file: audio, ...(stream > 1 ? { stream } : {}), ...bakedFrom,
+                ...(retuned ? { preservesPitch: false } : {}), ...(chain.length ? { chain } : {}), ...(joined ? { joined } : {}) }, join(scratch, 'sounds'), signal);
+              sounds.push({ id: row.id, src: `${row.src}#sound=${row.id}`, path: made, at: c.at, from: 0, to: (c.to - c.from) / c.speed, speed: 1, bakedFrom, volume,
                 enabled: heard, role: mix.role ?? soundStem(row.src), track: ti, sourceRow: sourceRows.get(row.id), facts: await factsOf(made),
                 extracted: `${basename(row.src).replace(/\.[^.]+$/, '')} - ${row.id} sound`,
                 ...(kind === 'video' && audio === path ? { picture: row.id } : {}), ...(fade ? { fade } : {}), ...(levels ? { levels } : {}) });
@@ -3461,9 +3466,10 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
               }
               const { chain, joined } = sound, retuned = sound.preservesPitch === false && (sound.speed !== 1 || Boolean(sound.curve));
               if (heard && (chain?.length || retuned)) {
-                const made = await changedSound({ file: source, ...(stream > 1 ? { stream } : {}), from: sound.from, to: sound.to, speed: sound.speed,
-                  ...(sound.curve ? { curve: sound.curve } : {}), ...(sound.reverse ? { reverse: true } : {}), ...(retuned ? { preservesPitch: false } : {}), ...(chain?.length ? { chain } : {}), ...(joined ? { joined } : {}) }, join(scratch, 'sounds'), signal);
-                sounds.push({ id: sound.clip, src: `${src}#sound=${sound.clip}`, path: made, at: sound.at, from: 0, to: (sound.to - sound.from) / sound.speed, speed: 1,
+                const bakedFrom = { from: sound.from, to: sound.to, speed: sound.speed, ...(sound.curve ? { curve: sound.curve } : {}), ...(sound.reverse ? { reverse: true } : {}) };
+                const made = await changedSound({ file: source, ...(stream > 1 ? { stream } : {}), ...bakedFrom,
+                  ...(retuned ? { preservesPitch: false } : {}), ...(chain?.length ? { chain } : {}), ...(joined ? { joined } : {}) }, join(scratch, 'sounds'), signal);
+                sounds.push({ id: sound.clip, src: `${src}#sound=${sound.clip}`, path: made, at: sound.at, from: 0, to: (sound.to - sound.from) / sound.speed, speed: 1, bakedFrom,
                   volume: sound.volume, enabled: heard, role: sound.role ?? soundStem(src), track: ti, facts: await factsOf(made),
                   extracted: `${basename(src).replace(/\.[^.]+$/, '')} - ${sound.clip.split('/').at(-1)} sound`,
                   ...(sound.fade ? { fade: sound.fade } : {}), ...(sound.levels?.length ? { levels: sound.levels } : {}), ...(within !== undefined ? { within } : {}) });
@@ -4273,7 +4279,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
            project each, the ones only played by others compound clips) */
         for (const t of timelines.filter((x) => x.chosen)) {
           const srt = filmSubtitleSrt(t.cues);
-          if (srt) await writeFile(join(staging, `${title} - ${safeName(t.name)}.srt`), srt, 'utf8');
+          if (srt) await writeFile(freeFile(staging, `${title} - ${safeName(t.name)}`, '.srt'), srt, 'utf8');
         }
         const xml = fcp ? fcpxmlDocument(timelines.map((t) => ({ timeline: t.plan, cues: t.cues, project: t.chosen })), { name: job.name, mediaBase: final })
           : xmemlDocument(timelines.map((t) => t.plan), { name: job.name });
@@ -4820,9 +4826,15 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
     },
     /** The dialog reads the caption count and track type together. */
     async captionInfo(/** @type {string} */ root) {
-      const info = await captions(root).catch(() => null);
-      return { subtitles: info ? filmSubtitleShown(info.cues, info.style).filter((cue) => cue.durMs > 0 && cue.text.trim()).length : 0,
-        captionTracks: Boolean(info?.tracks) };
+      try {
+        const info = await captions(root);
+        return { subtitles: filmSubtitleShown(info.cues, info.style).filter((cue) => cue.durMs > 0 && cue.text.trim()).length,
+          captionTracks: Boolean(info.tracks) };
+      } catch (error) {
+        // An unavailable source still has a track. Its count is unknown, not zero.
+        if (error instanceof CaptionSourceError) return { subtitles: null, captionTracks: true, captionSourceFailure: error.detail };
+        return { subtitles: 0, captionTracks: false };
+      }
     },
     /** @param {string} project @param {string} id */
     seeking(project, id) {
